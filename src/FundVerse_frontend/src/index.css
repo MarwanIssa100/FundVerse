@@ -228,8 +228,8 @@
 }
 
 /* ✅ Fix اهتزاز الـ Dialog */
-[data-state="open"],
+/* [data-state="open"],
 [data-state="closed"] {
   animation: none !important;
   transform: none !important;
-}
+} */

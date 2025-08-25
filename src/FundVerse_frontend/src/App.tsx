@@ -1,196 +1,612 @@
-import React, { useState } from 'react';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from './ui/card';
-import { Button } from './ui/button';
-import { Progress } from './ui/progress';
-import { Badge } from './ui/badge';
-import { formatE8s, formatCurrency, calculateProgress, getDaysLeft, truncateAddress } from '../lib/utils';
-import { FUND_FLOW_CANISTER_ID_STR } from '../lib/ic';
-import { Copy, ExternalLink, TrendingUp, Clock, Target, Zap, CheckCircle } from 'lucide-react';
+import React, { useState, useEffect } from "react";
+import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
+import { Principal } from "@dfinity/principal";
+import {
+  login, 
+  logout, 
+  isAuthenticated, 
+  getPrincipal, 
+  createFundVerseBackendActor, 
+  createFundFlowActor,
+  copyToClipboard,
+  formatPrincipal,
+  getConnectionStatus,
+  handleICError,
+  type FundVerseBackendService,
+  type FundFlowService
+} from "./lib/ic";
+import type { ActorSubclass } from "@dfinity/agent";
+import CampaignCard from "./components/CampaignCard";
+import CampaignDetails from "./components/CampaignDetails";
+import Dashboard from "./components/Dashboard";
+import CreateProjectDialog from "./components/CreateProjectDialog";
+import ContributionDialog from "./components/ContributionDialog";
+import { Button } from "./components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./components/ui/card";
+import { Badge } from "./components/ui/badge";
+import { 
+  Copy, 
+  CheckCircle, 
+  Plus, 
+  TrendingUp, 
+  Users, 
+  Target, 
+  Clock,
+  Wallet,
+  Activity,
+  Settings,
+  LogOut,
+  User
+} from "lucide-react";
 
-interface CampaignCardProps {
-  campaign: {
-    id: bigint;
-    title: string;
-    goal: bigint;
-    amount_raised: bigint;
-    end_date: bigint;
-    days_left: bigint;
-    category: string;
-    idea_id: bigint;
-  };
-  fundFlowActor: any;
-  backendActor: any;
-  onContribute: (campaignId: bigint) => void;
+// Types for campaign data
+interface CampaignCard {
+  id: bigint;
+  title: string;
+  goal: bigint;
+  end_date: bigint;
+  idea_id: bigint;
+  category: string;
+  days_left: bigint;
+  amount_raised: bigint;
 }
 
-export const CampaignCard: React.FC<CampaignCardProps> = ({
-  campaign,
-  fundFlowActor,
-  backendActor,
-  onContribute,
-}) => {
-  const [copied, setCopied] = useState(false);
-  
-  const progress = calculateProgress(campaign.amount_raised, campaign.goal);
-  const daysLeft = getDaysLeft(campaign.end_date);
-  const isActive = daysLeft > 0;
-  const isFunded = campaign.amount_raised >= campaign.goal;
+interface CampaignWithIdea {
+  campaign: CampaignCard;
+  idea: {
+    business_registration: number;
+    status: [] | [string];
+    title: string;
+    updated_at: bigint;
+    current_funding: bigint;
+    description: string;
+    created_at: bigint;
+    legal_entity: string;
+    funding_goal: bigint;
+    contact_info: string;
+    category: string;
+  };
+}
 
-  const copyAddress = async () => {
+interface Contribution {
+  id: bigint;
+  campaign_id: bigint;
+  backer: Principal;
+  amount: bigint;
+  method: { ICP: null } | { BankTransfer: null } | { Fawry: null } | { PayMob: null } | { Other: string };
+  status: { Pending: null } | { Held: null } | { Released: null } | { Refunded: null };
+  created_at_ns: bigint;
+  confirmed_at_ns: [] | [bigint];
+  icp_transfer_id: [] | [bigint];
+}
+
+function App() {
+  // Authentication state
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [userPrincipal, setUserPrincipal] = useState<Principal | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // Actor instances
+  const [backendActor, setBackendActor] = useState<ActorSubclass<FundVerseBackendService> | null>(null);
+  const [fundFlowActor, setFundFlowActor] = useState<ActorSubclass<FundFlowService> | null>(null);
+
+  // Data state
+  const [campaigns, setCampaigns] = useState<CampaignCard[]>([]);
+  const [userContributions, setUserContributions] = useState<Contribution[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // UI state
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'campaigns' | 'contributions'>('dashboard');
+  const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [showContributeDialog, setShowContributeDialog] = useState(false);
+  const [selectedCampaign, setSelectedCampaign] = useState<CampaignCard | null>(null);
+
+  // Initialize authentication and actors
+  useEffect(() => {
+    initializeApp();
+  }, []);
+
+  const initializeApp = async () => {
     try {
-      await navigator.clipboard.writeText(FUND_FLOW_CANISTER_ID_STR);
+      setLoading(true);
+      console.log("Initializing app...");
+      
+      const status = await getConnectionStatus();
+      console.log("Connection status:", status);
+      
+      if (status.connected && status.principal) {
+        setIsAuthenticated(true);
+        setUserPrincipal(status.principal);
+        await initializeActors();
+      }
+      
+      setLoading(false);
+    } catch (error) {
+      console.error("Initialization error:", error);
+      setError("Failed to initialize application");
+      setLoading(false);
+    }
+  };
+
+  const initializeActors = async () => {
+    try {
+      console.log("Initializing actors...");
+      const backend = await createFundVerseBackendActor();
+      const fundFlow = await createFundFlowActor();
+      
+      setBackendActor(backend);
+      setFundFlowActor(fundFlow);
+      
+      console.log("Actors initialized successfully");
+      
+      // Load initial data
+      await Promise.all([
+        fetchCampaigns(backend),
+        fetchUserContributions(fundFlow)
+      ]);
+    } catch (error) {
+      console.error("Actor initialization error:", error);
+      setError("Failed to connect to backend services");
+    }
+  };
+
+  // Authentication functions
+  const handleLogin = async () => {
+    try {
+      setLoading(true);
+      console.log("Starting login process...");
+      
+      const success = await login();
+      console.log("Login result:", success);
+      
+      if (success) {
+        const principal = await getPrincipal();
+        console.log("User principal:", principal);
+        
+        setIsAuthenticated(true);
+        setUserPrincipal(principal);
+        await initializeActors();
+      }
+    } catch (error) {
+      console.error("Login error:", error);
+      setError("Login failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      console.log("Starting logout process...");
+      await logout();
+    setIsAuthenticated(false);
+      setUserPrincipal(null);
+    setBackendActor(null);
+      setFundFlowActor(null);
+    setCampaigns([]);
+      setUserContributions([]);
+      setError(null);
+      console.log("Logout completed");
+    } catch (error) {
+      console.error("Logout error:", error);
+    }
+  };
+
+  // Data fetching functions
+  const fetchCampaigns = async (actor = backendActor) => {
+    if (!actor) return;
+    
+    try {
+      console.log("Fetching campaigns...");
+      const fetchedCampaigns = await actor.get_campaign_cards();
+      setCampaigns(fetchedCampaigns);
+      console.log("Campaigns fetched:", fetchedCampaigns.length);
+    } catch (error) {
+      console.error("Error fetching campaigns:", error);
+      const icError = handleICError(error);
+      setError(icError.message);
+    }
+  };
+
+  const fetchUserContributions = async (actor = fundFlowActor) => {
+    if (!actor || !userPrincipal) return;
+    
+    try {
+      console.log("Fetching user contributions...");
+      const contributions = await actor.get_contributions_by_user([userPrincipal]);
+      setUserContributions(contributions);
+      console.log("Contributions fetched:", contributions.length);
+    } catch (error) {
+      console.error("Error fetching contributions:", error);
+      const icError = handleICError(error);
+      setError(icError.message);
+    }
+  };
+
+  // Campaign management functions
+  const createCampaign = async (ideaData: {
+    title: string;
+    description: string;
+    fundingGoal: bigint;
+    category: string;
+    legalEntity: string;
+    contactInfo: string;
+    businessRegistration: number;
+  }) => {
+    if (!backendActor) throw new Error("Backend not initialized");
+
+    try {
+      console.log("Creating campaign with data:", ideaData);
+      
+      // Create idea first
+      const ideaId = await backendActor.create_idea(
+        ideaData.title,
+        ideaData.description,
+        ideaData.fundingGoal,
+        ideaData.category,
+        ideaData.legalEntity,
+        ideaData.contactInfo,
+        ideaData.businessRegistration
+      );
+
+      console.log("Idea created with ID:", ideaId);
+
+      // Create campaign linked to idea
+      const endDate = BigInt(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days from now
+      const result = await backendActor.create_campaign(ideaId, ideaData.fundingGoal, endDate);
+      
+      if ('Ok' in result) {
+        console.log("Campaign created successfully with ID:", result.Ok);
+        await fetchCampaigns();
+        return result.Ok;
+      } else {
+        throw new Error(result.Err);
+      }
+    } catch (error) {
+      console.error("Error creating campaign:", error);
+      const icError = handleICError(error);
+      throw icError;
+    }
+  };
+
+  const contributeToCampaign = async (campaignId: bigint, amount: bigint) => {
+    if (!fundFlowActor || !userPrincipal) throw new Error("Not authenticated");
+
+    try {
+      console.log("Contributing to campaign:", campaignId, "amount:", amount);
+      
+      const result = await fundFlowActor.contribute_icp(userPrincipal, campaignId, amount);
+      
+      if ('Ok' in result) {
+        console.log("Contribution successful, ID:", result.Ok);
+        
+        // Update backend with contribution
+        if (backendActor) {
+          await backendActor.receive_icp_contribution(campaignId, amount);
+        }
+        
+        // Refresh data
+        await Promise.all([
+          fetchCampaigns(),
+          fetchUserContributions()
+        ]);
+        
+        return result.Ok;
+      } else {
+        throw new Error(result.Err);
+      }
+    } catch (error) {
+      console.error("Error contributing to campaign:", error);
+      const icError = handleICError(error);
+      throw icError;
+    }
+  };
+
+  const getCampaignDetails = async (campaignId: bigint): Promise<CampaignWithIdea | null> => {
+    if (!backendActor) return null;
+
+    try {
+      console.log("Fetching campaign details for ID:", campaignId);
+      const result = await backendActor.get_campaign_with_idea(campaignId);
+      return result[0] || null;
+    } catch (error) {
+      console.error("Error fetching campaign details:", error);
+      const icError = handleICError(error);
+      setError(icError.message);
+      return null;
+    }
+  };
+
+  const getCampaignContributions = async (campaignId: bigint): Promise<Contribution[]> => {
+    if (!fundFlowActor) return [];
+
+    try {
+      console.log("Fetching contributions for campaign:", campaignId);
+      return await fundFlowActor.get_campaign_contributions(campaignId);
+    } catch (error) {
+      console.error("Error fetching campaign contributions:", error);
+      return [];
+    }
+  };
+
+  // Utility functions
+  const copyPrincipal = async () => {
+    if (userPrincipal) {
+      const success = await copyToClipboard(userPrincipal.toString());
+      if (success) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch (error) {
-      console.error('Failed to copy address:', error);
+      }
     }
   };
 
-  const getStatusBadge = () => {
-    if (!isActive) {
-      return <Badge variant="destructive" className="bg-red-500/20 text-red-400 border-red-500/30">Ended</Badge>;
+  const handleContribute = (campaignId: bigint) => {
+    const campaign = campaigns.find(c => c.id === campaignId);
+    if (campaign) {
+      setSelectedCampaign(campaign);
+      setShowContributeDialog(true);
     }
-    if (isFunded) {
-      return <Badge className="bg-green-500/20 text-green-400 border-green-500/30 glow-green">Funded</Badge>;
-    }
-    return <Badge variant="secondary" className="bg-blue-500/20 text-blue-400 border-blue-500/30">Active</Badge>;
   };
 
-  const getCategoryColor = (category: string) => {
-    const colors = {
-      'Technology': 'bg-purple-500/20 text-purple-400 border-purple-500/30',
-      'Healthcare': 'bg-green-500/20 text-green-400 border-green-500/30',
-      'Education': 'bg-blue-500/20 text-blue-400 border-blue-500/30',
-      'Environment': 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30',
-      'Arts': 'bg-pink-500/20 text-pink-400 border-pink-500/30',
-      'Sports': 'bg-orange-500/20 text-orange-400 border-orange-500/30',
-      'Food': 'bg-yellow-500/20 text-yellow-400 border-yellow-500/30',
-      'Travel': 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30',
-      'Finance': 'bg-indigo-500/20 text-indigo-400 border-indigo-500/30',
-    };
-    return colors[category as keyof typeof colors] || 'bg-gray-500/20 text-gray-400 border-gray-500/30';
+  const handleCreateProject = () => {
+    setShowCreateDialog(true);
   };
+
+  // Loading state
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-900 via-purple-900 to-violet-900 flex items-center justify-center">
+        <div className="text-center space-y-4">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-400 mx-auto"></div>
+          <p className="text-white text-lg">Loading FundVerse...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <Card className="web3-card hover:glow-purple transition-all duration-300 group">
-      <CardHeader className="space-y-4">
-        <div className="flex items-start justify-between">
-          <div className="flex-1 space-y-2">
-            <CardTitle className="text-xl font-bold line-clamp-2 group-hover:web3-gradient-text transition-all duration-300">
-              {campaign.title}
-            </CardTitle>
-            <CardDescription className="flex items-center gap-2 flex-wrap">
-              <Badge variant="outline" className={getCategoryColor(campaign.category)}>
-                {campaign.category}
-              </Badge>
-              {getStatusBadge()}
-            </CardDescription>
-          </div>
-        </div>
-      </CardHeader>
+    <Router>
+      <div className="min-h-screen bg-gradient-to-br from-gray-900 via-purple-900 to-violet-900">
+        {/* Header */}
+        <header className="border-b border-white/10 bg-black/20 backdrop-blur-sm">
+          <div className="container mx-auto px-4 py-4">
+            <div className="flex justify-between items-center">
+              <div className="flex items-center space-x-4">
+                <h1 className="text-3xl font-bold bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
+                  FundVerse
+                </h1>
+                {isAuthenticated && (
+                  <div className="hidden md:flex space-x-1">
+                    <Button
+                      variant={activeTab === 'dashboard' ? 'default' : 'ghost'}
+                      size="sm"
+                      onClick={() => setActiveTab('dashboard')}
+                      className="text-white hover:bg-white/10"
+                    >
+                      <Activity className="h-4 w-4 mr-2" />
+                      Dashboard
+                    </Button>
+                    <Button
+                      variant={activeTab === 'campaigns' ? 'default' : 'ghost'}
+                      size="sm"
+                      onClick={() => setActiveTab('campaigns')}
+                      className="text-white hover:bg-white/10"
+                    >
+                      <Target className="h-4 w-4 mr-2" />
+                      Campaigns
+                    </Button>
+                    <Button
+                      variant={activeTab === 'contributions' ? 'default' : 'ghost'}
+                      size="sm"
+                      onClick={() => setActiveTab('contributions')}
+                      className="text-white hover:bg-white/10"
+                    >
+                      <Wallet className="h-4 w-4 mr-2" />
+                      My Contributions
+                    </Button>
+                  </div>
+                )}
+              </div>
 
-      <CardContent className="space-y-6">
-        {/* Funding Progress */}
-        <div className="space-y-3">
-          <div className="flex justify-between items-center text-sm">
-            <span className="text-muted-foreground flex items-center gap-1">
-              <Target className="h-3 w-3" />
-              Progress
-            </span>
-            <span className="font-bold web3-gradient-text">{progress.toFixed(1)}%</span>
-          </div>
-          
-          <div className="relative">
-            <Progress value={progress} className="h-3 bg-muted/20" />
-            <div 
-              className="absolute top-0 left-0 h-3 web3-progress rounded-full transition-all duration-500"
-              style={{ width: ${Math.min(progress, 100)}% }}
-            />
-          </div>
-          
-          <div className="flex justify-between text-sm">
-            <div className="text-muted-foreground">
-              <span className="text-white font-semibold">
-                {formatCurrency(Number(campaign.amount_raised) / 100_000_000)}
-              </span>
-              <span className="ml-1">raised</span>
-            </div>
-            <div className="text-muted-foreground">
-              <span>Goal: </span>
-              <span className="text-white font-semibold">
-                {formatCurrency(Number(campaign.goal) / 100_000_000)}
-              </span>
+              <div className="flex items-center space-x-3">
+                {isAuthenticated ? (
+                  <>
+                    <div className="flex items-center space-x-2">
+                      <User className="h-4 w-4 text-purple-400" />
+                      <span className="text-sm text-white/80">
+                        {userPrincipal ? formatPrincipal(userPrincipal) : 'Loading...'}
+                      </span>
+                      <Button onClick={copyPrincipal} variant="ghost" size="sm" className="text-white hover:bg-white/10">
+                {copied ? (
+                          <CheckCircle className="h-4 w-4 text-green-400" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
+              </Button>
+                    </div>
+                    <Button onClick={handleLogout} variant="outline" size="sm" className="text-white border-white/20 hover:bg-white/10">
+                      <LogOut className="h-4 w-4 mr-2" />
+                      Logout
+                    </Button>
+                  </>
+                ) : (
+                  <Button onClick={handleLogin} className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700">
+                    Connect Internet Identity
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
-        </div>
+        </header>
 
-        {/* Campaign Info */}
-        <div className="grid grid-cols-2 gap-4">
-          <div className="web3-card p-3 space-y-1">
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <Zap className="h-3 w-3" />
-              Campaign ID
-            </div>
-            <p className="font-mono text-sm text-white">#{campaign.id.toString()}</p>
-          </div>
-          
-          <div className="web3-card p-3 space-y-1">
-            <div className="flex items-center gap-1 text-xs text-muted-foreground">
-              <Clock className="h-3 w-3" />
-              Time Left
-            </div>
-            <p className={text-sm font-semibold ${daysLeft > 0 ? 'text-green-400' : 'text-red-400'}}>
-              {daysLeft > 0 ? ${daysLeft} days : 'Ended'}
-            </p>
-          </div>
-        </div>
+        {/* Main Content */}
+        <main className="container mx-auto px-4 py-8">
+          {/* Error Display */}
+        {error && (
+            <Card className="mb-6 border-red-500/20 bg-red-500/10">
+              <CardContent className="pt-6">
+                <div className="flex items-center space-x-2 text-red-400">
+                  <span className="text-sm font-medium">{error}</span>
+                  <Button 
+                    variant="ghost" 
+                    size="sm" 
+                    onClick={() => setError(null)}
+                    className="text-red-400 hover:bg-red-500/20"
+                  >
+                    ×
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
-        {/* Deposit Address */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-sm text-muted-foreground flex items-center gap-1">
-              <Target className="h-3 w-3" />
-              Deposit Address
-            </span>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={copyAddress}
-              className="h-6 w-6 p-0 hover:bg-white/10"
-            >
-              {copied ? (
-                <CheckCircle className="h-3 w-3 text-green-400" />
-              ) : (
-                <Copy className="h-3 w-3" />
+          {/* Authentication Required */}
+          {!isAuthenticated ? (
+            <div className="text-center py-20">
+              <Card className="max-w-md mx-auto bg-black/20 border-white/10">
+                <CardHeader>
+                  <CardTitle className="text-2xl text-white">Welcome to FundVerse</CardTitle>
+                  <CardDescription className="text-white/70">
+                    Connect your Internet Identity to start funding and creating campaigns
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button 
+                    onClick={handleLogin} 
+                    className="w-full bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700"
+                    size="lg"
+                  >
+                    <User className="h-5 w-5 mr-2" />
+                    Connect Internet Identity
+                  </Button>
+                </CardContent>
+              </Card>
+            </div>
+          ) : (
+            <>
+              {/* Action Buttons */}
+              <div className="flex justify-between items-center mb-8">
+                <div className="flex items-center space-x-4">
+                  <h2 className="text-2xl font-bold text-white">
+                    {activeTab === 'dashboard' && 'Dashboard'}
+                    {activeTab === 'campaigns' && 'All Campaigns'}
+                    {activeTab === 'contributions' && 'My Contributions'}
+                  </h2>
+                  <Badge variant="secondary" className="bg-purple-500/20 text-purple-400 border-purple-500/30">
+                    {campaigns.length} campaigns
+                  </Badge>
+                </div>
+                
+                {activeTab === 'campaigns' && (
+                  <Button 
+                    onClick={handleCreateProject}
+                    className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700"
+                  >
+                    <Plus className="h-4 w-4 mr-2" />
+                    Create Campaign
+                  </Button>
+                )}
+          </div>
+
+              {/* Content based on active tab */}
+              {activeTab === 'dashboard' && (
+                <Dashboard campaigns={campaigns} />
+        )}
+
+              {activeTab === 'campaigns' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {campaigns.map((campaign) => (
+                  <CampaignCard
+                      key={campaign.id.toString()}
+                    campaign={campaign}
+                      fundFlowActor={fundFlowActor}
+                    backendActor={backendActor}
+                      onContribute={handleContribute}
+                  />
+                ))}
+              </div>
               )}
-            </Button>
-          </div>
-          <div className="web3-card p-3 text-xs font-mono break-all text-muted-foreground">
-            {truncateAddress(FUND_FLOW_CANISTER_ID_STR, 12)}
-          </div>
-        </div>
-      </CardContent>
 
-      <CardFooter className="flex gap-3 pt-6">
-        <Button
-          onClick={() => onContribute(campaign.id)}
-          disabled={!isActive}
-          className="flex-1 btn-web3-primary group-hover:glow-purple"
-        >
-          <TrendingUp className="h-4 w-4 mr-2" />
-          {isFunded ? 'Funded' : 'Contribute ICP'}
-        </Button>
-        
-        <Button 
-          variant="outline" 
-          size="sm"
-          className="btn-web3-secondary"
-        >
-          <ExternalLink className="h-4 w-4" />
-        </Button>
-      </CardFooter>
-    </Card>
+              {activeTab === 'contributions' && (
+                <div className="space-y-4">
+                  {userContributions.length === 0 ? (
+                    <Card className="bg-black/20 border-white/10">
+                      <CardContent className="pt-6 text-center">
+                        <Wallet className="h-12 w-12 mx-auto text-white/40 mb-4" />
+                        <p className="text-white/70">No contributions yet. Start supporting campaigns!</p>
+                      </CardContent>
+                    </Card>
+                  ) : (
+                    userContributions.map((contribution) => (
+                      <Card key={contribution.id.toString()} className="bg-black/20 border-white/10">
+                        <CardContent className="pt-6">
+                          <div className="flex justify-between items-center">
+                            <div>
+                              <p className="text-white font-medium">Campaign #{contribution.campaign_id.toString()}</p>
+                              <p className="text-white/70 text-sm">
+                                Amount: {(Number(contribution.amount) / 100_000_000).toFixed(4)} ICP
+                              </p>
+                            </div>
+                            <Badge 
+                              variant={
+                                'Released' in contribution.status ? 'default' :
+                                'Held' in contribution.status ? 'secondary' :
+                                'Pending' in contribution.status ? 'outline' : 'destructive'
+                              }
+                            >
+                              {Object.keys(contribution.status)[0]}
+                            </Badge>
+                          </div>
+                        </CardContent>
+                      </Card>
+                    ))
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </main>
+
+        {/* Dialogs */}
+        {showCreateDialog && backendActor && (
+          <CreateProjectDialog
+            backendActor={backendActor}
+            onProjectCreated={() => {
+              setShowCreateDialog(false);
+              fetchCampaigns();
+            }}
+          />
+        )}
+
+        {showContributeDialog && selectedCampaign && fundFlowActor && backendActor && (
+          <ContributionDialog
+            open={showContributeDialog}
+            onOpenChange={setShowContributeDialog}
+            campaignId={selectedCampaign.id}
+            campaignTitle={selectedCampaign.title}
+            fundFlowActor={fundFlowActor}
+            backendActor={backendActor}
+            onContributionSuccess={() => {
+              setShowContributeDialog(false);
+              fetchCampaigns();
+              fetchUserContributions();
+            }}
+          />
+        )}
+
+        {/* Routes for detailed views */}
+        <Routes>
+          <Route
+            path="/campaign/:id"
+            element={
+              <CampaignDetails />
+            }
+          />
+        </Routes>
+      </div>
+    </Router>
   );
-};
+}
 
-export default CampaignCard;
+export default App;
