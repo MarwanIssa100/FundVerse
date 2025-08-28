@@ -13,6 +13,14 @@ export default defineConfig({
     react(),
     environment("all", { prefix: "CANISTER_" }),
     environment("all", { prefix: "DFX_" }),
+    {
+      name: 'ignore-did-files',
+      resolveId(id) {
+        if (id.endsWith('.did')) {
+          return id.replace('.did', '.did.d.ts');
+        }
+      }
+    }
   ],
   build: {
     emptyOutDir: true,

@@ -25,6 +25,8 @@ const isLocal = process.env.DFX_NETWORK === 'local' ||
 
 const host = isLocal ? 'http://localhost:4943' : 'https://ic0.app';
 
+
+
 // Internet Identity configuration
 const INTERNET_IDENTITY_URL = isLocal 
   ? `http://rdmx6-jaaaa-aaaaa-aaadq-cai.localhost:4943`

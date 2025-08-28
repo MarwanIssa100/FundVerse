@@ -1,6 +1,5 @@
 import React, { useState } from "react";
-import type { ActorSubclass } from "@dfinity/agent";
-import type { _SERVICE as FundVerseBackendService } from "../../../declarations/FundVerse_backend/FundVerse_backend.did";
+  import type { _SERVICE as FundVerseBackendService } from "../../../declarations/FundVerse_backend/FundVerse_backend.did.d.ts";
 
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -34,7 +33,7 @@ const createProjectSchema = z.object({
 type CreateProjectForm = z.infer<typeof createProjectSchema>;
 
 interface CreateProjectDialogProps {
-  backendActor: ActorSubclass<FundVerseBackendService>;
+  backendActor: FundVerseBackendService;
   onProjectCreated: () => void;
 }
 
@@ -61,15 +60,6 @@ export const CreateProjectDialog: React.FC<CreateProjectDialogProps> = ({
      setSubmitError(null);
 
      try {
-       // Test backend connection first
-       console.log("Testing backend connection...");
-       try {
-         const testResult = await backendActor.greet("test");
-         console.log("Backend connection test successful:", testResult);
-       } catch (testErr) {
-         console.error("Backend connection test failed:", testErr);
-         throw new Error("Backend is not reachable. Please check if the canister is running.");
-       }
       // 1) convert goal -> e8s
       const fundingGoalE8s = Math.floor(parseFloat(data.fundingGoal) * 100_000_000);
       if (Number.isNaN(fundingGoalE8s) || fundingGoalE8s <= 0) {

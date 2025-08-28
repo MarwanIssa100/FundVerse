@@ -2,25 +2,24 @@ import React, { useState, useEffect } from "react";
 import { BrowserRouter as Router, Routes, Route } from "react-router-dom";
 import { Principal } from "@dfinity/principal";
 import {
-  login, 
-  logout, 
-  isAuthenticated, 
-  getPrincipal, 
   createFundVerseBackendActor, 
   createFundFlowActor,
   copyToClipboard,
   formatPrincipal,
-  getConnectionStatus,
   handleICError,
   type FundVerseBackendService,
   type FundFlowService
 } from "./lib/ic";
 import type { ActorSubclass } from "@dfinity/agent";
+import { AuthProvider, useAuth } from "./contexts/AuthContext";
+
 import CampaignCard from "./components/CampaignCard";
 import CampaignDetails from "./components/CampaignDetails";
 import Dashboard from "./components/Dashboard";
-import CreateProjectDialog from "./components/CreateProjectDialog";
+import CreateProjectWizard from "./components/CreateProjectWizard";
 import ContributionDialog from "./components/ContributionDialog";
+import LandingPage from "./components/LandingPage";
+
 import { Button } from "./components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./components/ui/card";
 import { Badge } from "./components/ui/badge";
@@ -36,7 +35,9 @@ import {
   Activity,
   Settings,
   LogOut,
-  User
+  User,
+  Menu,
+  X
 } from "lucide-react";
 
 // Types for campaign data
@@ -80,10 +81,8 @@ interface Contribution {
   icp_transfer_id: [] | [bigint];
 }
 
-function App() {
-  // Authentication state
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [userPrincipal, setUserPrincipal] = useState<Principal | null>(null);
+function AppContent() {
+  const { isAuthenticated, user, identity, login, logout, loading } = useAuth();
   const [copied, setCopied] = useState(false);
 
   // Actor instances
@@ -93,45 +92,43 @@ function App() {
   // Data state
   const [campaigns, setCampaigns] = useState<CampaignCard[]>([]);
   const [userContributions, setUserContributions] = useState<Contribution[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [appLoading, setAppLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // UI state
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'campaigns' | 'contributions'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'campaigns' | 'contributions' | 'admin'>('dashboard');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [showContributeDialog, setShowContributeDialog] = useState(false);
   const [selectedCampaign, setSelectedCampaign] = useState<CampaignCard | null>(null);
+  const [showLandingPage, setShowLandingPage] = useState(true);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
 
-  // Initialize authentication and actors
+  // Initialize actors when authenticated
   useEffect(() => {
-    initializeApp();
-  }, []);
-
-  const initializeApp = async () => {
-    try {
-      setLoading(true);
-      console.log("Initializing app...");
-      
-      const status = await getConnectionStatus();
-      console.log("Connection status:", status);
-      
-      if (status.connected && status.principal) {
-        setIsAuthenticated(true);
-        setUserPrincipal(status.principal);
-        await initializeActors();
-      }
-      
-      setLoading(false);
-    } catch (error) {
-      console.error("Initialization error:", error);
-      setError("Failed to initialize application");
-      setLoading(false);
+    if (isAuthenticated && identity) {
+      console.log("Auth state changed - initializing actors...");
+      initializeActors();
+    } else if (!isAuthenticated) {
+      console.log("User not authenticated, clearing actors");
+      setBackendActor(null);
+      setFundFlowActor(null);
+      setAppLoading(false);
     }
-  };
+  }, [isAuthenticated, identity]);
 
   const initializeActors = async () => {
     try {
+      setAppLoading(true);
+      setError(null);
       console.log("Initializing actors...");
+      
+      // Add timeout to prevent infinite loading
+      const timeoutId = setTimeout(() => {
+        console.error("Actor initialization timed out after 10 seconds");
+        setAppLoading(false);
+        setError("Connection timeout. Please refresh the page.");
+      }, 10000);
+      
       const backend = await createFundVerseBackendActor();
       const fundFlow = await createFundFlowActor();
       
@@ -145,46 +142,37 @@ function App() {
         fetchCampaigns(backend),
         fetchUserContributions(fundFlow)
       ]);
+      
+      clearTimeout(timeoutId);
     } catch (error) {
       console.error("Actor initialization error:", error);
       setError("Failed to connect to backend services");
+    } finally {
+      setAppLoading(false);
     }
   };
+
+
 
   // Authentication functions
   const handleLogin = async () => {
     try {
-      setLoading(true);
       console.log("Starting login process...");
-      
-      const success = await login();
-      console.log("Login result:", success);
-      
-      if (success) {
-        const principal = await getPrincipal();
-        console.log("User principal:", principal);
-        
-        setIsAuthenticated(true);
-        setUserPrincipal(principal);
-        await initializeActors();
-      }
+      await login();
+      console.log("Login completed");
     } catch (error) {
       console.error("Login error:", error);
       setError("Login failed. Please try again.");
-    } finally {
-      setLoading(false);
     }
   };
 
   const handleLogout = async () => {
     try {
       console.log("Starting logout process...");
-      await logout();
-    setIsAuthenticated(false);
-      setUserPrincipal(null);
-    setBackendActor(null);
+      logout();
+      setBackendActor(null);
       setFundFlowActor(null);
-    setCampaigns([]);
+      setCampaigns([]);
       setUserContributions([]);
       setError(null);
       console.log("Logout completed");
@@ -210,11 +198,11 @@ function App() {
   };
 
   const fetchUserContributions = async (actor = fundFlowActor) => {
-    if (!actor || !userPrincipal) return;
+    if (!actor || !identity) return;
     
     try {
       console.log("Fetching user contributions...");
-      const contributions = await actor.get_contributions_by_user([userPrincipal]);
+      const contributions = await actor.get_contributions_by_user([identity.getPrincipal()]);
       setUserContributions(contributions);
       console.log("Contributions fetched:", contributions.length);
     } catch (error) {
@@ -271,12 +259,12 @@ function App() {
   };
 
   const contributeToCampaign = async (campaignId: bigint, amount: bigint) => {
-    if (!fundFlowActor || !userPrincipal) throw new Error("Not authenticated");
+    if (!fundFlowActor || !identity) throw new Error("Not authenticated");
 
     try {
       console.log("Contributing to campaign:", campaignId, "amount:", amount);
       
-      const result = await fundFlowActor.contribute_icp(userPrincipal, campaignId, amount);
+      const result = await fundFlowActor.contribute_icp(identity.getPrincipal(), campaignId, amount);
       
       if ('Ok' in result) {
         console.log("Contribution successful, ID:", result.Ok);
@@ -332,8 +320,8 @@ function App() {
 
   // Utility functions
   const copyPrincipal = async () => {
-    if (userPrincipal) {
-      const success = await copyToClipboard(userPrincipal.toString());
+    if (identity) {
+      const success = await copyToClipboard(identity.getPrincipal().toString());
       if (success) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -350,16 +338,50 @@ function App() {
   };
 
   const handleCreateProject = () => {
+    setShowLandingPage(false);
     setShowCreateDialog(true);
   };
 
+  const handleExploreCampaigns = () => {
+    setShowLandingPage(false);
+    setActiveTab('campaigns');
+  };
+
   // Loading state
-  if (loading) {
+  if (loading || appLoading) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-900 via-purple-900 to-violet-900 flex items-center justify-center">
         <div className="text-center space-y-4">
           <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-purple-400 mx-auto"></div>
           <p className="text-white text-lg">Loading FundVerse...</p>
+          <p className="text-white/60 text-sm">Auth: {loading ? 'Loading' : 'Ready'} | App: {appLoading ? 'Loading' : 'Ready'}</p>
+          {error && (
+            <div className="bg-red-500/20 border border-red-500/30 rounded-lg p-4 max-w-md">
+              <p className="text-red-400 text-sm">{error}</p>
+              <Button 
+                onClick={() => window.location.reload()} 
+                variant="outline" 
+                size="sm" 
+                className="mt-2 text-red-400 border-red-400/30 hover:bg-red-500/20"
+              >
+                Refresh Page
+              </Button>
+            </div>
+          )}
+          {appLoading && (
+            <Button 
+              onClick={() => {
+                console.log("Manual stop loading triggered");
+                setAppLoading(false);
+                setError("Loading stopped manually");
+              }} 
+              variant="outline" 
+              size="sm" 
+              className="mt-4 text-yellow-400 border-yellow-400/30 hover:bg-yellow-500/20"
+            >
+              Stop Loading
+            </Button>
+          )}
         </div>
       </div>
     );
@@ -379,9 +401,21 @@ function App() {
                 {isAuthenticated && (
                   <div className="hidden md:flex space-x-1">
                     <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowLandingPage(true)}
+                      className="text-white hover:bg-white/10"
+                    >
+                      <TrendingUp className="h-4 w-4 mr-2" />
+                      Home
+                    </Button>
+                    <Button
                       variant={activeTab === 'dashboard' ? 'default' : 'ghost'}
                       size="sm"
-                      onClick={() => setActiveTab('dashboard')}
+                      onClick={() => {
+                        setShowLandingPage(false);
+                        setActiveTab('dashboard');
+                      }}
                       className="text-white hover:bg-white/10"
                     >
                       <Activity className="h-4 w-4 mr-2" />
@@ -390,7 +424,10 @@ function App() {
                     <Button
                       variant={activeTab === 'campaigns' ? 'default' : 'ghost'}
                       size="sm"
-                      onClick={() => setActiveTab('campaigns')}
+                      onClick={() => {
+                        setShowLandingPage(false);
+                        setActiveTab('campaigns');
+                      }}
                       className="text-white hover:bg-white/10"
                     >
                       <Target className="h-4 w-4 mr-2" />
@@ -399,12 +436,16 @@ function App() {
                     <Button
                       variant={activeTab === 'contributions' ? 'default' : 'ghost'}
                       size="sm"
-                      onClick={() => setActiveTab('contributions')}
+                      onClick={() => {
+                        setShowLandingPage(false);
+                        setActiveTab('contributions');
+                      }}
                       className="text-white hover:bg-white/10"
                     >
                       <Wallet className="h-4 w-4 mr-2" />
                       My Contributions
                     </Button>
+
                   </div>
                 )}
               </div>
@@ -412,11 +453,12 @@ function App() {
               <div className="flex items-center space-x-3">
                 {isAuthenticated ? (
                   <>
-                    <div className="flex items-center space-x-2">
+                    <div className="hidden md:flex items-center space-x-2">
                       <User className="h-4 w-4 text-purple-400" />
                       <span className="text-sm text-white/80">
-                        {userPrincipal ? formatPrincipal(userPrincipal) : 'Loading...'}
+                        {identity ? formatPrincipal(identity.getPrincipal()) : 'Loading...'}
                       </span>
+
                       <Button onClick={copyPrincipal} variant="ghost" size="sm" className="text-white hover:bg-white/10">
                 {copied ? (
                           <CheckCircle className="h-4 w-4 text-green-400" />
@@ -429,6 +471,14 @@ function App() {
                       <LogOut className="h-4 w-4 mr-2" />
                       Logout
                     </Button>
+                    <Button
+                      onClick={() => setShowMobileMenu(!showMobileMenu)}
+                      variant="ghost"
+                      size="sm"
+                      className="md:hidden text-white hover:bg-white/10"
+                    >
+                      {showMobileMenu ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+                    </Button>
                   </>
                 ) : (
                   <Button onClick={handleLogin} className="bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700">
@@ -439,6 +489,86 @@ function App() {
             </div>
           </div>
         </header>
+
+        {/* Mobile Menu */}
+        {isAuthenticated && showMobileMenu && (
+          <div className="md:hidden border-b border-white/10 bg-black/20 backdrop-blur-sm">
+            <div className="container mx-auto px-4 py-4">
+              <div className="space-y-2">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setShowLandingPage(true);
+                    setShowMobileMenu(false);
+                  }}
+                  className="w-full justify-start text-white hover:bg-white/10"
+                >
+                  <TrendingUp className="h-4 w-4 mr-2" />
+                  Home
+                </Button>
+                <Button
+                  variant={activeTab === 'dashboard' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setShowLandingPage(false);
+                    setActiveTab('dashboard');
+                    setShowMobileMenu(false);
+                  }}
+                  className="w-full justify-start text-white hover:bg-white/10"
+                >
+                  <Activity className="h-4 w-4 mr-2" />
+                  Dashboard
+                </Button>
+                <Button
+                  variant={activeTab === 'campaigns' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setShowLandingPage(false);
+                    setActiveTab('campaigns');
+                    setShowMobileMenu(false);
+                  }}
+                  className="w-full justify-start text-white hover:bg-white/10"
+                >
+                  <Target className="h-4 w-4 mr-2" />
+                  Campaigns
+                </Button>
+                <Button
+                  variant={activeTab === 'contributions' ? 'default' : 'ghost'}
+                  size="sm"
+                  onClick={() => {
+                    setShowLandingPage(false);
+                    setActiveTab('contributions');
+                    setShowMobileMenu(false);
+                  }}
+                  className="w-full justify-start text-white hover:bg-white/10"
+                >
+                  <Wallet className="h-4 w-4 mr-2" />
+                  My Contributions
+                </Button>
+                <div className="pt-2 border-t border-white/10">
+                  <div className="flex items-center space-x-2 text-sm text-white/80 mb-2">
+                    <User className="h-4 w-4 text-purple-400" />
+                    <span>{identity ? formatPrincipal(identity.getPrincipal()) : 'Loading...'}</span>
+                  </div>
+                  <Button 
+                    onClick={copyPrincipal} 
+                    variant="ghost" 
+                    size="sm" 
+                    className="w-full justify-start text-white hover:bg-white/10"
+                  >
+                    {copied ? (
+                      <CheckCircle className="h-4 w-4 text-green-400 mr-2" />
+                    ) : (
+                      <Copy className="h-4 w-4 mr-2" />
+                    )}
+                    Copy Principal
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Main Content */}
         <main className="container mx-auto px-4 py-8">
@@ -483,6 +613,11 @@ function App() {
                 </CardContent>
               </Card>
             </div>
+          ) : showLandingPage ? (
+            <LandingPage 
+              onCreateProject={handleCreateProject}
+              onExploreCampaigns={handleExploreCampaigns}
+            />
           ) : (
             <>
               {/* Action Buttons */}
@@ -564,13 +699,17 @@ function App() {
                   )}
                 </div>
               )}
+
+
             </>
           )}
         </main>
 
         {/* Dialogs */}
         {showCreateDialog && backendActor && (
-          <CreateProjectDialog
+          <CreateProjectWizard
+            open={showCreateDialog}
+            onOpenChange={setShowCreateDialog}
             backendActor={backendActor}
             onProjectCreated={() => {
               setShowCreateDialog(false);
@@ -606,6 +745,14 @@ function App() {
         </Routes>
       </div>
     </Router>
+  );
+}
+
+function App() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }
 

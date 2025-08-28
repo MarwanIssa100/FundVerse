@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 type Memory = VirtualMemory<DefaultMemoryImpl>;
 
-const MAX_VALUE_SIZE: u32 = 2000;
+const MAX_VALUE_SIZE: u32 = 2 * 1024 * 1024; // 2MB per value
 
 // Global memory manager + stable map for ideas
 thread_local! {
@@ -104,7 +104,7 @@ pub struct CampaignCard {
     pub amount_raised: u64,
     pub goal: u64,
     pub end_date: u64,
-    pub days_left: u64,    // negative => ended
+    pub days_left: i64,    // negative => ended
 }
 
 #[derive(CandidType, Deserialize, Clone, Debug)]
@@ -137,8 +137,7 @@ fn now_secs() -> u64 {
 
 fn to_card(c: &Campaign, idea: &Idea) -> CampaignCard {
     let now = now_secs() as i64;
-    let days_left_i64 = ((c.end_date as i64) - now) / 86_400;
-    let days_left = if days_left_i64 < 0 { 0 } else { days_left_i64 as u64 };
+            let days_left = ((c.end_date as i64) - now) / 86_400;
     
     CampaignCard {
         id: c.id,
@@ -174,6 +173,11 @@ fn update_campaign_amount(campaign_id: u64, new_amount: u64) {
 /// Upload a document for an Idea. Returns the new doc_id or None if idea doesn't exist.
 #[update]
 fn upload_doc(idea_id: u64, name: String, content_type: String, data: Vec<u8>, uploaded_at: u64) -> Option<u64> {
+    // Check file size limit (2MB)
+    if data.len() > 2 * 1024 * 1024 {
+        ic_cdk::trap("File size exceeds 2MB limit");
+    }
+    
     if !IDEAS.with(|ideas| ideas.borrow().contains_key(&idea_id)) {
         return None; // idea doesn't exist
     }
@@ -196,9 +200,11 @@ fn upload_doc(idea_id: u64, name: String, content_type: String, data: Vec<u8>, u
 
         // attach to idea
         IDEAS.with(|ideas| {
-            if let Some(mut idea) = ideas.borrow().get(&idea_id) {
-                idea.doc_ids.push(doc_id);
-                ideas.borrow_mut().insert(idea_id, idea);
+            let mut ideas_mut = ideas.borrow_mut();
+            if let Some(idea) = ideas_mut.get(&idea_id) {
+                let mut idea_clone = idea.clone();
+                idea_clone.doc_ids.push(doc_id);
+                ideas_mut.insert(idea_id, idea_clone);
             }
         });
 
@@ -416,6 +422,8 @@ fn get_campaign_total_funding(campaign_id: u64) -> u64 {
     let icp_amount = get_icp_contribution(campaign_id);
     campaign_amount + icp_amount
 }
+
+
 
 
 

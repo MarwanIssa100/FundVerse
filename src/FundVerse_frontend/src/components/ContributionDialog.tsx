@@ -122,11 +122,8 @@ export const ContributionDialog: React.FC<ContributionDialogProps> = ({
     }
   };
 
-  // ✅ تثبيت الـ DialogContent ومنع الاهتزاز
-  const dialogBaseClasses =
-    "sm:max-w-[450px] web3-card border-white/20 shadow-lg " +
-    "fixed inset-0 flex items-center justify-center" +
-    "data-[state=open]:animate-none data-[state=closed]:animate-none";
+  // Use default Dialog centering with custom styling
+  const dialogBaseClasses = "sm:max-w-[450px] web3-card border-white/20 shadow-lg";
 
   if (!fundFlowActor || !backendActor) {
     return (
